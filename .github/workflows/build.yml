@@ -10,9 +10,10 @@ jobs:
           cat > AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="tv.clearsound">
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-            <application android:label="Чистый Звук ТВ" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="Звук и Часы" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".Main" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -21,6 +22,7 @@ jobs:
                 </intent-filter>
               </activity>
               <service android:name=".Main$Fx"/>
+              <service android:name=".Clk$Clock"/>
               <receiver android:name=".Main$Boot" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
               </receiver>
@@ -33,6 +35,8 @@ jobs:
           import android.content.*;
           import android.media.audiofx.*;
           import android.os.*;
+          import android.net.Uri;
+          import android.provider.Settings;
           import android.view.*;
           import android.widget.*;
           import android.graphics.*;
@@ -93,7 +97,7 @@ jobs:
               t.setBackground(shape(color, false));
               t.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 public void onFocusChange(View v, boolean f) {
-                  v.setBackground(shape(v == power ? powerColor() : color, f));
+                  v.setBackground(shape(colorOf(v, color), f));
                   v.animate().scaleX(f ? 1.05f : 1).scaleY(f ? 1.05f : 1).setDuration(120);
                 }
               });
@@ -138,6 +142,136 @@ jobs:
               values[k].setGravity(Gravity.RIGHT);
               row.addView(values[k], dp(56), -2);
               add(parent, row, k < 6 ? 8 : 2);
+            }
+
+            final TextView[] tabs = new TextView[2], cells = new TextView[12];
+            final View[] pages = new View[2];
+            int active;
+            TextView clockPower, posButton, moveButton, sizeValue;
+            boolean moving;
+            static final String[] GRID = {"analog","sec","date","bat","fmt","color","font","style","bg","alpha","burn","boot"};
+
+            int colorOf(View v, int color) {
+              if (v == power) return powerColor();
+              if (v == clockPower) return Clk.get(this, "on") == 1 ? ACCENT : CARD;
+              return v == tabs[active] ? ACCENT : color;
+            }
+            String label(String k) {
+              for (String[] it : Clk.ITEMS) if (it[0].equals(k)) return it[1] + "\n" + it[2 + Clk.get(this, k)];
+              return k;
+            }
+            void cycle(String k) {
+              for (String[] it : Clk.ITEMS) if (it[0].equals(k))
+                Clk.set(this, k, (Clk.get(this, k) + 1) % (k.equals("pos") ? 9 : it.length - 2));
+              refreshClock();
+            }
+            TextView cell(LinearLayout line, final String k) {
+              TextView t = pill("", CARD);
+              t.setTextSize(14);
+              t.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { cycle(k); } });
+              LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -1, 1);
+              l.leftMargin = line.getChildCount() > 0 ? dp(10) : 0;
+              line.addView(t, l);
+              return t;
+            }
+            void refreshClock() {
+              boolean on = Clk.get(this, "on") == 1;
+              clockPower.setText(on ? "⏻  Часы включены" : "⏻  Часы выключены");
+              clockPower.setTextColor(on ? BG : Color.WHITE);
+              clockPower.setBackground(shape(colorOf(clockPower, CARD), clockPower.hasFocus()));
+              for (int i = 0; i < 12; i++) cells[i].setText(label(GRID[i]));
+              posButton.setText(label("pos"));
+              moveButton.setText(moving ? "Стрелки двигают часы\nOK: готово" : "✥  Двигать\nстрелками пульта");
+              sizeValue.setText("" + Clk.get(this, "size"));
+            }
+            void startClock() {
+              if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Нет разрешения «Поверх других окон»", Toast.LENGTH_LONG).show();
+                try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); }
+                catch (Exception e) {}
+                return;
+              }
+              Clk.set(this, "on", 1);
+              startForegroundService(new Intent(this, Clk.Clock.class));
+            }
+            View clockTab() {
+              LinearLayout c = column();
+              c.setPadding(dp(32), dp(20), dp(32), dp(24));
+              clockPower = pill("", CARD);
+              clockPower.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                  if (Clk.get(Main.this, "on") == 1) {
+                    Clk.set(Main.this, "on", 0);
+                    stopService(new Intent(Main.this, Clk.Clock.class));
+                  } else startClock();
+                  refreshClock();
+                }
+              });
+              add(c, clockPower, 0);
+              LinearLayout size = new LinearLayout(this);
+              size.setGravity(Gravity.CENTER_VERTICAL);
+              size.setPadding(dp(14), dp(10), dp(14), dp(10));
+              size.setBackground(shape(CARD, false));
+              size.addView(text("Размер часов", 14, Color.WHITE), dp(140), -2);
+              SeekBar bar = new SeekBar(this);
+              bar.setMax(18);
+              bar.setProgress((Clk.get(this, "size") - 10) / 5);
+              bar.setKeyProgressIncrement(1);
+              bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+              bar.setThumbTintList(ColorStateList.valueOf(ACCENT));
+              bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar s, int v, boolean user) {
+                  if (user) { Clk.set(Main.this, "size", 10 + 5 * v); refreshClock(); }
+                }
+                public void onStartTrackingTouch(SeekBar s) {}
+                public void onStopTrackingTouch(SeekBar s) {}
+              });
+              size.addView(bar, new LinearLayout.LayoutParams(0, -2, 1));
+              sizeValue = text("", 14, ACCENT);
+              sizeValue.setGravity(Gravity.RIGHT);
+              size.addView(sizeValue, dp(56), -2);
+              add(c, size, 10);
+              for (int r = 0; r < 4; r++) {
+                LinearLayout line = new LinearLayout(this);
+                for (int i = r * 3; i < r * 3 + 3; i++) cells[i] = cell(line, GRID[i]);
+                add(c, line, 10);
+              }
+              LinearLayout last = new LinearLayout(this);
+              posButton = cell(last, "pos");
+              moveButton = cell(last, "move");
+              moveButton.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                  moving = !moving;
+                  if (moving) { Clk.set(Main.this, "pos", 9); startClock(); }
+                  refreshClock();
+                }
+              });
+              add(c, last, 10);
+              return c;
+            }
+            void show(int n) {
+              active = n;
+              moving = false;
+              for (int i = 0; i < 2; i++) {
+                pages[i].setVisibility(i == n ? View.VISIBLE : View.GONE);
+                tabs[i].setTextColor(i == n ? BG : Color.WHITE);
+                tabs[i].setBackground(shape(i == n ? ACCENT : CARD, tabs[i].hasFocus()));
+              }
+              refreshClock();
+            }
+            public boolean dispatchKeyEvent(KeyEvent e) {
+              int code = e.getKeyCode();
+              boolean x = code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+              boolean y = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+              if (!moving || !(x || y)) return super.dispatchKeyEvent(e);
+              if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                int step = e.getRepeatCount() > 5 ? 20 : 4;
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_UP) step = -step;
+                int max = x ? getResources().getDisplayMetrics().widthPixels - 100 : getResources().getDisplayMetrics().heightPixels - 60;
+                String key = x ? "x" : "y";
+                Clk.set(this, key, Math.max(0, Math.min(max, Clk.get(this, key) + step)));
+              }
+              return true;
             }
 
             protected void onCreate(Bundle b) {
@@ -192,12 +326,34 @@ jobs:
               LinearLayout.LayoutParams r = new LinearLayout.LayoutParams(0, -2, 1);
               r.leftMargin = dp(24);
               root.addView(right, r);
-              ScrollView scroll = new ScrollView(this);
-              scroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BG, 0xFF18213A}));
-              scroll.addView(root);
-              setContentView(scroll);
+              ScrollView soundPage = new ScrollView(this);
+              soundPage.addView(root);
+              ScrollView clockPage = new ScrollView(this);
+              clockPage.addView(clockTab());
+              pages[0] = soundPage;
+              pages[1] = clockPage;
+              LinearLayout bar = new LinearLayout(this);
+              bar.setPadding(dp(32), dp(16), dp(32), 0);
+              String[] names = {"🔊  Звук", "🕒  Часы"};
+              for (int i = 0; i < 2; i++) {
+                final int n = i;
+                tabs[i] = pill(names[i], CARD);
+                tabs[i].setOnClickListener(new View.OnClickListener() { public void onClick(View v) { show(n); } });
+                LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
+                l.rightMargin = i == 0 ? dp(10) : 0;
+                bar.addView(tabs[i], l);
+              }
+              FrameLayout frame = new FrameLayout(this);
+              frame.addView(soundPage);
+              frame.addView(clockPage);
+              LinearLayout screen = column();
+              screen.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BG, 0xFF18213A}));
+              screen.addView(bar);
+              screen.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
+              setContentView(screen);
               refresh();
-              power.requestFocus();
+              show(0);
+              tabs[0].requestFocus();
               startForegroundService(new Intent(this, Fx.class));
             }
 
@@ -264,6 +420,7 @@ jobs:
             public static class Boot extends BroadcastReceiver {
               public void onReceive(Context c, Intent i) {
                 if (get(c.getSharedPreferences("p", 0), 0) == 1) c.startForegroundService(new Intent(c, Fx.class));
+                if (Clk.get(c, "boot") == 1 && Clk.get(c, "on") == 1) c.startForegroundService(new Intent(c, Clk.Clock.class));
               }
             }
           }
@@ -275,12 +432,206 @@ jobs:
             <path android:strokeColor="#3DDBB5" android:strokeWidth="8" android:strokeLineCap="round" android:pathData="M20,40V56M34,28V68M48,18V78M62,32V64M76,42V54"/>
           </vector>
           EOF
+          cat > Clk.java <<'EOF'
+          package tv.clearsound;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.provider.Settings;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class Clk {
+            static final String[][] ITEMS = {
+                        {"start", "Запустить"},
+                        {"stop", "Остановить"},
+                        {"analog", "Вид", "цифровые", "стрелочные"},
+                        {"sec", "Секунды", "выкл", "вкл"},
+                        {"date", "Дата", "выкл", "вкл"},
+                        {"bat", "Батарея", "выкл", "вкл"},
+                        {"fmt", "Формат", "24 часа", "12 часов", "12 часов AM/PM"},
+                        {"color", "Цвет", "белый", "жёлтый", "зелёный", "голубой", "красный", "оранжевый", "розовый", "серый"},
+                        {"font", "Шрифт", "обычный", "с засечками", "моно", "узкий", "тонкий"},
+                        {"style", "Стиль", "обычный", "жирный", "курсив", "жирный курсив"},
+                        {"bg", "Затемнение фона", "0%", "25%", "50%", "75%", "100%"},
+                        {"bigger", "Размер +"},
+                        {"smaller", "Размер −"},
+                        {"pos", "Позиция", "сверху слева", "сверху по центру", "сверху справа", "по центру слева", "по центру", "по центру справа", "снизу слева", "снизу по центру", "снизу справа", "своя"},
+            {"alpha", "Яркость часов", "100%", "75%", "50%", "25%"},
+                        {"move", "Двигать стрелками пульта"},
+                        {"burn", "Защита от выгорания", "выкл", "вкл"},
+                        {"boot", "Автозапуск", "выкл", "вкл"}
+                      };
+                      static int get(Context c, String k) {
+                        int def = k.equals("size") ? 30 : k.equals("bg") ? 2
+                            : k.equals("pos") ? 2 :  k.equals("burn") || k.equals("boot") ? 1
+                            : k.equals("x") || k.equals("y") ? 100 : 0;
+                        return c.getSharedPreferences("clock", 0).getInt(k, def);
+                      }
+                      static void set(Context c, String k, int v) {
+                        c.getSharedPreferences("clock", 0).edit().putInt(k, v).apply();
+                      }
+
+                      static class Face extends View {
+                        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                        Face(Context c) { super(c); }
+
+                        String[] lines() {
+                          Context c = getContext();
+                          Date now = new Date();
+                          int fmt = get(c, "fmt");
+                          String pattern = (fmt == 0 ? "HH:mm" : "h:mm") + (get(c, "sec") == 1 ? ":ss" : "") + (fmt == 2 ? " a" : "");
+                          String date = get(c, "date") == 1 ? new SimpleDateFormat("EEE, d MMMM", new Locale("ru")).format(now) : null;
+                          String bat = get(c, "bat") == 1 ? "Батарея " + c.getSystemService(BatteryManager.class)
+                              .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + "%" : null;
+                          return new String[]{new SimpleDateFormat(pattern, Locale.US).format(now), date, bat};
+                        }
+
+                        void style() {
+                          Context c = getContext();
+                          String[] fonts = {"sans-serif", "serif", "monospace", "sans-serif-condensed", "sans-serif-thin"};
+                          int[] colors = {Color.WHITE, Color.YELLOW, Color.GREEN, Color.CYAN, Color.RED, 0xFFFF9800, 0xFFFF80AB, Color.LTGRAY};
+                          paint.setTypeface(Typeface.create(fonts[get(c, "font")], get(c, "style")));
+                          paint.setColor(colors[get(c, "color")]);
+                          paint.setShadowLayer(3, 1, 1, Color.BLACK);
+                          paint.setStyle(Paint.Style.FILL);
+                        }
+
+                        float text() { return get(getContext(), "size") * getResources().getDisplayMetrics().scaledDensity; }
+
+                        protected void onMeasure(int w, int h) {
+                          float t = text();
+                          if (get(getContext(), "analog") == 1) {
+                            setMeasuredDimension((int) (t * 4), (int) (t * 4));
+                            return;
+                          }
+                          style();
+                          String[] s = lines();
+                          float width = 0, height = 0;
+                          for (int i = 0; i < 3; i++) if (s[i] != null) {
+                            paint.setTextSize(i == 0 ? t : t / 2);
+                            width = Math.max(width, paint.measureText(s[i]));
+                            height += paint.getFontSpacing();
+                          }
+                          setMeasuredDimension((int) (width + t / 2), (int) (height + t / 2));
+                        }
+
+                        protected void onDraw(Canvas canvas) {
+                          Context c = getContext();
+                          style();
+                          float w = getWidth(), h = getHeight(), t = text();
+                          boolean analog = get(c, "analog") == 1;
+                          Paint back = new Paint(Paint.ANTI_ALIAS_FLAG);
+                          back.setColor(Color.argb(get(c, "bg") * 255 / 4, 0, 0, 0));
+                          if (analog) canvas.drawCircle(w / 2, h / 2, w / 2, back);
+                          else canvas.drawRoundRect(0, 0, w, h, t / 4, t / 4, back);
+                          if (!analog) {
+                            String[] s = lines();
+                            float y = t / 4;
+                            paint.setTextAlign(Paint.Align.CENTER);
+                            for (int i = 0; i < 3; i++) if (s[i] != null) {
+                              paint.setTextSize(i == 0 ? t : t / 2);
+                              canvas.drawText(s[i], w / 2, y - paint.ascent(), paint);
+                              y += paint.getFontSpacing();
+                            }
+                            return;
+                          }
+                          float r = w / 2 - 4;
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeCap(Paint.Cap.ROUND);
+                          paint.setStrokeWidth(r / 30);
+                          canvas.drawCircle(w / 2, h / 2, r, paint);
+                          for (int i = 0; i < 12; i++) hand(canvas, i * 30, r * .85f, r * .95f, r / 30);
+                          Calendar now = Calendar.getInstance();
+                          float m = now.get(Calendar.MINUTE), hour = now.get(Calendar.HOUR) + m / 60;
+                          hand(canvas, hour * 30, 0, r * .5f, r / 14);
+                          hand(canvas, m * 6, 0, r * .75f, r / 22);
+                          if (get(c, "sec") == 1) hand(canvas, now.get(Calendar.SECOND) * 6, 0, r * .8f, r / 50);
+                        }
+
+                        void hand(Canvas canvas, float degrees, float from, float to, float width) {
+                          double a = Math.toRadians(degrees);
+                          float sin = (float) Math.sin(a), cos = (float) Math.cos(a);
+                          float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                          paint.setStrokeWidth(width);
+                          canvas.drawLine(cx + sin * from, cy - cos * from, cx + sin * to, cy - cos * to, paint);
+                        }
+                      }
+
+                      public static class Clock extends Service
+                          implements Runnable, SharedPreferences.OnSharedPreferenceChangeListener {
+                        Face view;
+                        WindowManager wm;
+                        WindowManager.LayoutParams lp;
+                        final Handler handler = new Handler(Looper.getMainLooper());
+
+                        public IBinder onBind(Intent i) { return null; }
+
+                        public void onCreate() {
+                          super.onCreate();
+                          getSystemService(NotificationManager.class).createNotificationChannel(
+                              new NotificationChannel("c", "Часы", NotificationManager.IMPORTANCE_MIN));
+                          startForeground(2, new Notification.Builder(this, "c")
+                              .setSmallIcon(android.R.drawable.ic_menu_recent_history)
+                              .setContentTitle("Часы работают").build());
+                          if (!Settings.canDrawOverlays(this)) { stopSelf(); return; }
+                          wm = getSystemService(WindowManager.class);
+                          view = new Face(this);
+                          lp = new WindowManager.LayoutParams(-2, -2,
+                              WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                              PixelFormat.TRANSLUCENT);
+                          place();
+                          wm.addView(view, lp);
+                          getSharedPreferences("clock", 0).registerOnSharedPreferenceChangeListener(this);
+                          run();
+                        }
+
+                        public int onStartCommand(Intent i, int flags, int startId) { return START_STICKY; }
+
+                        void place() {
+                          int pos = get(this, "pos");
+                          int shift = get(this, "burn") == 1 ? (int) (System.currentTimeMillis() / 60000 % 4) * 3 : 0;
+                          boolean own = pos == 9;
+          lp.gravity = own ? Gravity.TOP | Gravity.LEFT
+              : new int[]{Gravity.TOP, Gravity.CENTER_VERTICAL, Gravity.BOTTOM}[pos / 3]
+              | new int[]{Gravity.LEFT, Gravity.CENTER_HORIZONTAL, Gravity.RIGHT}[pos % 3];
+          lp.x = own ? get(this, "x") + shift : (pos % 3 == 1 ? shift : 30 + shift);
+          lp.y = own ? get(this, "y") + shift : (pos / 3 == 1 ? shift : 30 + shift);
+                        }
+
+                        void update() {
+                          place();
+                          view.setAlpha(1 - get(this, "alpha") * .25f);
+          wm.updateViewLayout(view, lp);
+                          view.requestLayout();
+                          view.invalidate();
+                        }
+
+                        public void run() {
+                          update();
+                          handler.postDelayed(this, 1000 - System.currentTimeMillis() % 1000);
+                        }
+
+                        public void onSharedPreferenceChanged(SharedPreferences p, String key) { update(); }
+
+                        public void onDestroy() {
+                          handler.removeCallbacks(this);
+                          getSharedPreferences("clock", 0).unregisterOnSharedPreferenceChangeListener(this);
+                          if (view != null) wm.removeView(view);
+                        }
+                      }
+
+                      }
+          EOF
           B=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           J=$ANDROID_HOME/platforms/android-34/android.jar
           $B/aapt2 compile --dir res -o res.zip
-          $B/aapt2 link -o base.apk res.zip --manifest AndroidManifest.xml -I $J --min-sdk-version 28 --target-sdk-version 30 --version-code 2 --version-name 2.0
+          $B/aapt2 link -o base.apk res.zip --manifest AndroidManifest.xml -I $J --min-sdk-version 28 --target-sdk-version 30 --version-code 3 --version-name 3.0
           mkdir obj dex
-          javac -encoding utf-8 -source 8 -target 8 -bootclasspath $J -d obj Main.java
+          javac -encoding utf-8 -source 8 -target 8 -bootclasspath $J -d obj Main.java Clk.java
           $B/d8 --min-api 28 --lib $J --output dex $(find obj -name '*.class')
           zip -j base.apk dex/classes.dex
           $B/zipalign -f 4 base.apk aligned.apk
