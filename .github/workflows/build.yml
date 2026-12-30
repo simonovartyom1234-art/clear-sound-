@@ -1,0 +1,190 @@
+name: apk
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - run: |
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="tv.clearsound">
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+            <application android:label="Чистый Звук ТВ">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                  <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Main$Fx"/>
+              <receiver android:name=".Main$Boot" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+              </receiver>
+            </application>
+          </manifest>
+          EOF
+          cat > Main.java <<'EOF'
+          package tv.clearsound;
+          import android.app.*;
+          import android.content.*;
+          import android.media.audiofx.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+
+          public class Main extends Activity {
+            static final String[] KEYS = {"on","dlg","loud","bass","sur","night",
+                "e0","e1","e2","e3","e4","e5","e6","e7","e8","e9"};
+            static final String[] NAMES = {"Обработка звука","Усиление диалогов","Громкость +","Бас","Объёмный звук","Ночной режим",
+                "31 Гц","62 Гц","125 Гц","250 Гц","500 Гц","1 кГц","2 кГц","4 кГц","8 кГц","16 кГц"};
+            static final int[] MAX = {1,10,18,12,5,1,24,24,24,24,24,24,24,24,24,24};
+            static final int[] DEF = {1,5,4,0,0,0,12,12,12,12,12,12,12,12,12,12};
+            static final String[] PRESETS = {"Кино","Новости","Музыка","Ночь","Сброс"};
+            // dialog, loudness, bass, surround, night
+            static final int[][] VALUES = {{4,4,5,3,0},{9,6,0,0,0},{0,3,4,2,0},{6,3,0,0,1},{5,4,0,0,0}};
+            final SeekBar[] bars = new SeekBar[KEYS.length];
+            final TextView[] labels = new TextView[KEYS.length];
+
+            static int get(SharedPreferences p, int i) { return p.getInt(KEYS[i], DEF[i]); }
+
+            void label(int i, int v) {
+              String s = MAX[i] == 1 ? (v == 1 ? "вкл" : "выкл") : i >= 6 ? (v - 12) + " дБ" : String.valueOf(v);
+              labels[i].setText(NAMES[i] + ": " + s);
+            }
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              final SharedPreferences p = getSharedPreferences("p", 0);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setPadding(60, 30, 60, 30);
+              box.setBackgroundColor(0xFF10141C);
+              TextView title = new TextView(this);
+              title.setText("Чистый Звук ТВ");
+              title.setTextSize(28);
+              title.setTextColor(0xFF4FD1C5);
+              box.addView(title);
+              LinearLayout row = new LinearLayout(this);
+              for (int n = 0; n < PRESETS.length; n++) {
+                final int index = n;
+                Button button = new Button(this);
+                button.setText(PRESETS[n]);
+                button.setOnClickListener(new View.OnClickListener() {
+                  public void onClick(View x) {
+                    for (int k = 0; k < 5; k++) bars[k + 1].setProgress(VALUES[index][k]);
+                    if (index == 4) for (int k = 6; k < 16; k++) bars[k].setProgress(12);
+                  }
+                });
+                row.addView(button);
+              }
+              box.addView(row);
+              for (int i = 0; i < KEYS.length; i++) {
+                final int k = i;
+                labels[i] = new TextView(this);
+                labels[i].setTextColor(-1);
+                labels[i].setTextSize(18);
+                bars[i] = new SeekBar(this);
+                bars[i].setMax(MAX[i]);
+                bars[i].setProgress(get(p, i));
+                bars[i].setKeyProgressIncrement(1);
+                label(i, get(p, i));
+                bars[i].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                  public void onProgressChanged(SeekBar s, int v, boolean user) {
+                    p.edit().putInt(KEYS[k], v).apply();
+                    label(k, v);
+                  }
+                  public void onStartTrackingTouch(SeekBar s) {}
+                  public void onStopTrackingTouch(SeekBar s) {}
+                });
+                box.addView(labels[i]);
+                box.addView(bars[i]);
+              }
+              ScrollView scroll = new ScrollView(this);
+              scroll.addView(box);
+              setContentView(scroll);
+              startForegroundService(new Intent(this, Fx.class));
+            }
+
+            public static class Fx extends Service implements SharedPreferences.OnSharedPreferenceChangeListener {
+              DynamicsProcessing dp;
+              Virtualizer virt;
+
+              public IBinder onBind(Intent i) { return null; }
+
+              public void onCreate() {
+                super.onCreate();
+                getSystemService(NotificationManager.class).createNotificationChannel(
+                    new NotificationChannel("c", "Звук", NotificationManager.IMPORTANCE_MIN));
+                startForeground(1, new Notification.Builder(this, "c")
+                    .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+                    .setContentTitle("Чистый Звук ТВ работает").build());
+                try {
+                  dp = new DynamicsProcessing(Integer.MAX_VALUE, 0, new DynamicsProcessing.Config.Builder(
+                      DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2, true, 10, true, 1, false, 0, true).build());
+                } catch (Exception e) {
+                  Toast.makeText(this, "Телевизор не даёт обрабатывать общий звук", Toast.LENGTH_LONG).show();
+                }
+                try { virt = new Virtualizer(0, 0); } catch (Exception e) {}
+                SharedPreferences p = getSharedPreferences("p", 0);
+                p.registerOnSharedPreferenceChangeListener(this);
+                onSharedPreferenceChanged(p, null);
+              }
+
+              public int onStartCommand(Intent i, int flags, int startId) { return START_STICKY; }
+
+              public void onSharedPreferenceChanged(SharedPreferences p, String key) {
+                boolean on = get(p, 0) == 1;
+                int dialog = get(p, 1), loud = get(p, 2), bass = get(p, 3), surround = get(p, 4), night = get(p, 5);
+                float[] hz = {45, 90, 180, 355, 710, 1400, 2800, 5600, 11200, 20000};
+                float[] speech = {-.6f, -.5f, -.3f, 0, .4f, .8f, 1.2f, .9f, .2f, 0};
+                float[] low = {1, 1, .7f, .3f, 0, 0, 0, 0, 0, 0};
+                try {
+                  if (dp != null) {
+                    for (int i = 0; i < 10; i++)
+                      dp.setPreEqBandAllChannelsTo(i, new DynamicsProcessing.EqBand(true, hz[i],
+                          get(p, 6 + i) - 12 + speech[i] * dialog + low[i] * bass));
+                    float ratio = night == 1 ? 6 : 1 + dialog * 0.25f;
+                    float threshold = night == 1 ? -35 : -28;
+                    dp.setMbcBandAllChannelsTo(0, new DynamicsProcessing.MbcBand(true, 20000, 5, 120,
+                        ratio, threshold, 8, -90, 1, 0, dialog * 0.6f + night * 4));
+                    dp.setInputGainAllChannelsTo(loud);
+                    dp.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(true, true, 0, 1, 80, 12, -1, 0));
+                    dp.setEnabled(on);
+                  }
+                  if (virt != null) {
+                    virt.setStrength((short) (surround * 200));
+                    virt.setEnabled(on && surround > 0);
+                  }
+                } catch (Exception e) {}
+              }
+
+              public void onDestroy() {
+                getSharedPreferences("p", 0).unregisterOnSharedPreferenceChangeListener(this);
+                if (dp != null) dp.release();
+                if (virt != null) virt.release();
+              }
+            }
+
+            public static class Boot extends BroadcastReceiver {
+              public void onReceive(Context c, Intent i) {
+                if (get(c.getSharedPreferences("p", 0), 0) == 1) c.startForegroundService(new Intent(c, Fx.class));
+              }
+            }
+          }
+          EOF
+          B=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          J=$ANDROID_HOME/platforms/android-34/android.jar
+          $B/aapt2 link -o base.apk --manifest AndroidManifest.xml -I $J --min-sdk-version 28 --target-sdk-version 30 --version-code 1 --version-name 1.0
+          mkdir obj dex
+          javac -encoding utf-8 -source 8 -target 8 -bootclasspath $J -d obj Main.java
+          $B/d8 --min-api 28 --lib $J --output dex $(find obj -name '*.class')
+          zip -j base.apk dex/classes.dex
+          $B/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=sound
+          $B/apksigner sign --ks k.jks --ks-pass pass:android --out clear-sound.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: clear-sound, path: clear-sound.apk}
