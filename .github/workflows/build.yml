@@ -12,7 +12,7 @@ jobs:
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-            <application android:label="Чистый Звук ТВ">
+            <application android:label="Чистый Звук ТВ" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".Main" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -35,6 +35,9 @@ jobs:
           import android.os.*;
           import android.view.*;
           import android.widget.*;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.content.res.ColorStateList;
 
           public class Main extends Activity {
             static final String[] KEYS = {"on","dlg","loud","bass","sur","night",
@@ -46,66 +49,155 @@ jobs:
             static final String[] PRESETS = {"Кино","Новости","Музыка","Ночь","Сброс"};
             // dialog, loudness, bass, surround, night
             static final int[][] VALUES = {{4,4,5,3,0},{9,6,0,0,0},{0,3,4,2,0},{6,3,0,0,1},{5,4,0,0,0}};
+            static final int BG = 0xFF0B0F1A, CARD = 0xFF182033, ACCENT = 0xFF3DDBB5;
             final SeekBar[] bars = new SeekBar[KEYS.length];
-            final TextView[] labels = new TextView[KEYS.length];
+            final TextView[] values = new TextView[KEYS.length];
+            SharedPreferences p;
+            TextView power, night;
+            View curve;
 
             static int get(SharedPreferences p, int i) { return p.getInt(KEYS[i], DEF[i]); }
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+            int powerColor() { return get(p, 0) == 1 ? ACCENT : CARD; }
 
-            void label(int i, int v) {
-              String s = MAX[i] == 1 ? (v == 1 ? "вкл" : "выкл") : i >= 6 ? (v - 12) + " дБ" : String.valueOf(v);
-              labels[i].setText(NAMES[i] + ": " + s);
+            GradientDrawable shape(int color, boolean focused) {
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(color);
+              g.setCornerRadius(dp(14));
+              if (focused) g.setStroke(dp(2), Color.WHITE);
+              return g;
+            }
+            TextView text(String s, int size, int color) {
+              TextView t = new TextView(this);
+              t.setText(s);
+              t.setTextSize(size);
+              t.setTextColor(color);
+              return t;
+            }
+            LinearLayout column() {
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              return l;
+            }
+            void add(LinearLayout parent, View v, int top) {
+              LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, -2);
+              l.topMargin = dp(top);
+              parent.addView(v, l);
+            }
+            TextView pill(String s, final int color) {
+              TextView t = text(s, 15, Color.WHITE);
+              t.setGravity(Gravity.CENTER);
+              t.setPadding(dp(8), dp(11), dp(8), dp(11));
+              t.setFocusable(true);
+              t.setClickable(true);
+              t.setBackground(shape(color, false));
+              t.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                public void onFocusChange(View v, boolean f) {
+                  v.setBackground(shape(v == power ? powerColor() : color, f));
+                  v.animate().scaleX(f ? 1.05f : 1).scaleY(f ? 1.05f : 1).setDuration(120);
+                }
+              });
+              return t;
+            }
+            void set(int k, int v) {
+              p.edit().putInt(KEYS[k], v).apply();
+              if (bars[k] != null) bars[k].setProgress(v);
+              refresh();
+            }
+            void refresh() {
+              for (int i = 1; i < KEYS.length; i++)
+                if (values[i] != null) values[i].setText(i >= 6 ? (get(p, i) - 12) + " дБ" : "" + get(p, i));
+              power.setText(get(p, 0) == 1 ? "⏻  Обработка включена" : "⏻  Обработка выключена");
+              power.setTextColor(get(p, 0) == 1 ? BG : Color.WHITE);
+              power.setBackground(shape(powerColor(), power.hasFocus()));
+              night.setText(get(p, 5) == 1 ? "☾  Ночной режим: вкл" : "☾  Ночной режим: выкл");
+              curve.invalidate();
+            }
+            void slider(LinearLayout parent, final int k) {
+              final LinearLayout row = new LinearLayout(this);
+              row.setGravity(Gravity.CENTER_VERTICAL);
+              row.setPadding(dp(14), dp(k < 6 ? 9 : 3), dp(14), dp(k < 6 ? 9 : 3));
+              row.setBackground(shape(CARD, false));
+              row.addView(text(NAMES[k], 14, Color.WHITE), dp(k < 6 ? 140 : 60), -2);
+              bars[k] = new SeekBar(this);
+              bars[k].setMax(MAX[k]);
+              bars[k].setProgress(get(p, k));
+              bars[k].setKeyProgressIncrement(1);
+              bars[k].setProgressTintList(ColorStateList.valueOf(ACCENT));
+              bars[k].setThumbTintList(ColorStateList.valueOf(ACCENT));
+              bars[k].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar s, int v, boolean user) { if (user) set(k, v); }
+                public void onStartTrackingTouch(SeekBar s) {}
+                public void onStopTrackingTouch(SeekBar s) {}
+              });
+              bars[k].setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                public void onFocusChange(View v, boolean f) { row.setBackground(shape(f ? 0xFF2A3654 : CARD, f)); }
+              });
+              row.addView(bars[k], new LinearLayout.LayoutParams(0, -2, 1));
+              values[k] = text("", 14, ACCENT);
+              values[k].setGravity(Gravity.RIGHT);
+              row.addView(values[k], dp(56), -2);
+              add(parent, row, k < 6 ? 8 : 2);
             }
 
             protected void onCreate(Bundle b) {
               super.onCreate(b);
-              final SharedPreferences p = getSharedPreferences("p", 0);
-              LinearLayout box = new LinearLayout(this);
-              box.setOrientation(LinearLayout.VERTICAL);
-              box.setPadding(60, 30, 60, 30);
-              box.setBackgroundColor(0xFF10141C);
-              TextView title = new TextView(this);
-              title.setText("Чистый Звук ТВ");
-              title.setTextSize(28);
-              title.setTextColor(0xFF4FD1C5);
-              box.addView(title);
-              LinearLayout row = new LinearLayout(this);
+              p = getSharedPreferences("p", 0);
+              LinearLayout left = column(), right = column();
+              left.addView(text("Чистый Звук ТВ", 28, Color.WHITE));
+              left.addView(text("Каждое слово громко и чётко", 14, 0xFF8A93A8));
+              power = pill("", ACCENT);
+              power.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { set(0, 1 - get(p, 0)); }
+              });
+              add(left, power, 14);
+              LinearLayout presets = new LinearLayout(this);
               for (int n = 0; n < PRESETS.length; n++) {
                 final int index = n;
-                Button button = new Button(this);
-                button.setText(PRESETS[n]);
-                button.setOnClickListener(new View.OnClickListener() {
-                  public void onClick(View x) {
-                    for (int k = 0; k < 5; k++) bars[k + 1].setProgress(VALUES[index][k]);
-                    if (index == 4) for (int k = 6; k < 16; k++) bars[k].setProgress(12);
+                TextView t = pill(PRESETS[n], CARD);
+                t.setOnClickListener(new View.OnClickListener() {
+                  public void onClick(View v) {
+                    for (int k = 0; k < 5; k++) set(k + 1, VALUES[index][k]);
+                    if (index == 4) for (int k = 6; k < 16; k++) set(k, 12);
                   }
                 });
-                row.addView(button);
+                LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
+                l.rightMargin = dp(6);
+                presets.addView(t, l);
               }
-              box.addView(row);
-              for (int i = 0; i < KEYS.length; i++) {
-                final int k = i;
-                labels[i] = new TextView(this);
-                labels[i].setTextColor(-1);
-                labels[i].setTextSize(18);
-                bars[i] = new SeekBar(this);
-                bars[i].setMax(MAX[i]);
-                bars[i].setProgress(get(p, i));
-                bars[i].setKeyProgressIncrement(1);
-                label(i, get(p, i));
-                bars[i].setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                  public void onProgressChanged(SeekBar s, int v, boolean user) {
-                    p.edit().putInt(KEYS[k], v).apply();
-                    label(k, v);
+              add(left, presets, 10);
+              for (int k = 1; k < 5; k++) slider(left, k);
+              night = pill("", CARD);
+              night.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { set(5, 1 - get(p, 5)); }
+              });
+              add(left, night, 10);
+              right.addView(text("Эквалайзер", 18, Color.WHITE));
+              curve = new View(this) {
+                final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                protected void onDraw(Canvas c) {
+                  paint.setColor(ACCENT);
+                  float w = getWidth() / 10f;
+                  for (int i = 0; i < 10; i++) {
+                    float h = (get(p, 6 + i) + 2) / 26f * getHeight();
+                    c.drawRoundRect(i * w + w * .3f, getHeight() - h, i * w + w * .7f, getHeight(), w / 5, w / 5, paint);
                   }
-                  public void onStartTrackingTouch(SeekBar s) {}
-                  public void onStopTrackingTouch(SeekBar s) {}
-                });
-                box.addView(labels[i]);
-                box.addView(bars[i]);
-              }
+                }
+              };
+              right.addView(curve, -1, dp(70));
+              for (int k = 6; k < 16; k++) slider(right, k);
+              LinearLayout root = new LinearLayout(this);
+              root.setPadding(dp(32), dp(24), dp(32), dp(24));
+              root.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+              LinearLayout.LayoutParams r = new LinearLayout.LayoutParams(0, -2, 1);
+              r.leftMargin = dp(24);
+              root.addView(right, r);
               ScrollView scroll = new ScrollView(this);
-              scroll.addView(box);
+              scroll.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BG, 0xFF18213A}));
+              scroll.addView(root);
               setContentView(scroll);
+              refresh();
+              power.requestFocus();
               startForegroundService(new Intent(this, Fx.class));
             }
 
@@ -176,9 +268,17 @@ jobs:
             }
           }
           EOF
+          mkdir -p res/drawable
+          cat > res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="96dp" android:height="96dp" android:viewportWidth="96" android:viewportHeight="96">
+            <path android:fillColor="#151B2E" android:pathData="M20,0H76Q96,0 96,20V76Q96,96 76,96H20Q0,96 0,76V20Q0,0 20,0Z"/>
+            <path android:strokeColor="#3DDBB5" android:strokeWidth="8" android:strokeLineCap="round" android:pathData="M20,40V56M34,28V68M48,18V78M62,32V64M76,42V54"/>
+          </vector>
+          EOF
           B=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           J=$ANDROID_HOME/platforms/android-34/android.jar
-          $B/aapt2 link -o base.apk --manifest AndroidManifest.xml -I $J --min-sdk-version 28 --target-sdk-version 30 --version-code 1 --version-name 1.0
+          $B/aapt2 compile --dir res -o res.zip
+          $B/aapt2 link -o base.apk res.zip --manifest AndroidManifest.xml -I $J --min-sdk-version 28 --target-sdk-version 30 --version-code 2 --version-name 2.0
           mkdir obj dex
           javac -encoding utf-8 -source 8 -target 8 -bootclasspath $J -d obj Main.java
           $B/d8 --min-api 28 --lib $J --output dex $(find obj -name '*.class')
